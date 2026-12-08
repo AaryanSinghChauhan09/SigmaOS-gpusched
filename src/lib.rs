@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-gpusched — GPU scheduling/health inspector.
 //!
 //! Enumerates /sys/class/drm cards, reads gpu_busy_percent and
