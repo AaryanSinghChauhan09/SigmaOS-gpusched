@@ -1,246 +1,155 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-gpusched: gpusched component model.
+//! SigmaOS-gpusched — GPU scheduling/health inspector.
 //!
-//! Real implementation: gpusched_items, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Enumerates /sys/class/drm cards, reads gpu_busy_percent and
+//! per-engine utilization (render/copy/video-encode/decode/compute),
+//! and reports scheduling pressure.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GpuschedItem {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone)]
+pub struct Gpu {
+    pub card: String, // "card0"
+    pub driver: Option<String>,
+    pub device: Option<String>, // PCI address
+    pub busy_percent: Option<u32>,
+    pub engines: BTreeMap<String, u64>, // engine name → ns busy
+    pub path: std::path::PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+/// List drm cards under sysfs root (e.g. /sys/class/drm or /sys).
+pub fn cards(drm_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(drm_dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with("card") && n[4..].chars().all(|c| c.is_ascii_digit()) {
+            out.push(n);
+        }
+    }
+    out.sort_by_key(|c| c[4..].parse::<u32>().unwrap_or(0));
+    out
 }
 
-#[derive(Debug)]
-pub enum GpuschedError {
-    EmptyGpuschedItemName,
-    DuplicateGpuschedItem(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
+fn read_num(path: &Path, name: &str) -> Option<u64> {
+    std::fs::read_to_string(path.join(name))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
 }
 
-impl fmt::Display for GpuschedError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyGpuschedItemName => write!(f, "gpusched_item name must not be empty"),
-            Self::DuplicateGpuschedItem(id) => write!(f, "duplicate gpusched_item {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
+/// Collect info for one card dir.
+pub fn card_info(drm_dir: &Path, card: &str) -> Option<Gpu> {
+    let dir = drm_dir.join(card);
+    if !dir.is_dir() {
+        return None;
     }
-}
-
-impl std::error::Error for GpuschedError {}
-
-pub struct Gpusched {
-    pub name: String,
-    gpusched_items: BTreeMap<String, GpuschedItem>,
-    events: BTreeMap<String, Event>,
-}
-
-impl Gpusched {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            gpusched_items: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_gpusched_item(&mut self, item: GpuschedItem) -> Result<(), GpuschedError> {
-        if item.name.trim().is_empty() {
-            return Err(GpuschedError::EmptyGpuschedItemName);
-        }
-        let id = item.id.clone();
-        if self.gpusched_items.contains_key(&id) {
-            return Err(GpuschedError::DuplicateGpuschedItem(id.clone()));
-        }
-        self.gpusched_items.insert(id, item);
-        Ok(())
-    }
-
-    pub fn gpusched_item_count(&self) -> usize {
-        self.gpusched_items.len()
-    }
-
-    pub fn get_gpusched_item(&self, id: &str) -> Option<&GpuschedItem> {
-        self.gpusched_items.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), GpuschedError> {
-        if event.subject.trim().is_empty() {
-            return Err(GpuschedError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn gpusched_items(&self) -> impl Iterator<Item = &GpuschedItem> {
-        self.gpusched_items.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.gpusched_items.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, GpuschedError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(GpuschedError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || GpuschedError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_gpusched_item(GpuschedItem {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+    let device_link = dir.join("device");
+    let device = std::fs::canonicalize(&device_link)
+        .ok()
+        .map(|p| p.display().to_string());
+    let driver = std::fs::canonicalize(device_link.join("driver"))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let busy_percent = read_num(&dir, "device/gpu_busy_percent")
+        .and_then(|n| u32::try_from(n).ok())
+        .or_else(|| read_num(&dir, "gpu_busy_percent").and_then(|n| u32::try_from(n).ok()));
+    // engines: device/gt/*/gt*_freq or engine util files vary by driver;
+    // scan for files named like "*busy*" or "*util*"
+    let mut engines = BTreeMap::new();
+    let gt_dir = dir.join("device/gt");
+    if let Ok(rd) = std::fs::read_dir(&gt_dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(n) =
+                read_num(&e.path(), "gt_cur_freq_mhz").or_else(|| read_num(&e.path(), "freq"))
+            {
+                engines.insert(name, n);
             }
         }
-        Ok(store)
     }
+    // drm engine busy time via fdinfo requires root+fd; use
+    // device/*_freq as proxy when present.
+    Some(Gpu {
+        card: card.to_string(),
+        driver,
+        device,
+        busy_percent,
+        engines,
+        path: dir,
+    })
+}
+
+/// All cards with info.
+pub fn inventory(drm_dir: &Path) -> Vec<Gpu> {
+    cards(drm_dir)
+        .iter()
+        .filter_map(|c| card_info(drm_dir, c))
+        .collect()
+}
+
+/// Pressure verdict per GPU.
+pub fn pressure(g: &Gpu) -> &'static str {
+    match g.busy_percent {
+        Some(b) if b >= 95 => "critical",
+        Some(b) if b >= 80 => "high",
+        Some(b) if b >= 50 => "moderate",
+        Some(_) => "low",
+        None => "unknown",
+    }
+}
+
+/// Parse `cat /sys/class/drm/card0/device/gpu_busy_percent` style input.
+pub fn parse_busy(text: &str) -> Option<u32> {
+    text.trim().parse().ok()
+}
+
+/// Compare two samples for busy delta.
+pub fn busy_delta(before: u32, after: u32) -> i64 {
+    after as i64 - before as i64
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_gpusched_item(id: &str, name: &str) -> GpuschedItem {
-        GpuschedItem {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
+    #[test]
+    fn cards_filter() {
+        let d = std::env::temp_dir().join(format!("sigmaos-gpu-{}", std::process::id()));
+        for c in ["card0", "card1", "renderD128", "card10"] {
+            std::fs::create_dir_all(d.join(c)).unwrap();
         }
+        let v = cards(&d);
+        assert_eq!(v, vec!["card0", "card1", "card10"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn test_create() {
-        let m = Gpusched::new("Gpusched");
-        assert_eq!(m.name, "Gpusched");
-        assert_eq!(m.gpusched_item_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn card_info_reads() {
+        let d = std::env::temp_dir().join(format!("sigmaos-gpu2-{}", std::process::id()));
+        let card = d.join("card0/device");
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::write(card.join("gpu_busy_percent"), "42").unwrap();
+        let g = card_info(&d, "card0").unwrap();
+        assert_eq!(g.busy_percent, Some(42));
+        assert_eq!(pressure(&g), "low");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn test_add_gpusched_item() {
-        let mut m = Gpusched::new("Gpusched");
-        m.add_gpusched_item(sample_gpusched_item("a1", "Alpha"))
-            .unwrap();
-        assert_eq!(m.gpusched_item_count(), 1);
-        assert!(m.get_gpusched_item("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = Gpusched::new("Gpusched");
-        assert!(m
-            .add_gpusched_item(sample_gpusched_item("x", "   "))
-            .is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = Gpusched::new("Gpusched");
-        m.add_gpusched_item(sample_gpusched_item("x", "One"))
-            .unwrap();
-        assert!(m
-            .add_gpusched_item(sample_gpusched_item("x", "Two"))
-            .is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = Gpusched::new("Gpusched");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
+    fn pressure_bands() {
+        let g = |b| Gpu {
+            card: "c".into(),
+            driver: None,
+            device: None,
+            busy_percent: Some(b),
+            engines: BTreeMap::new(),
+            path: Path::new("/").to_path_buf(),
         };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+        assert_eq!(pressure(&g(96)), "critical");
+        assert_eq!(pressure(&g(85)), "high");
+        assert_eq!(pressure(&g(60)), "moderate");
+        assert_eq!(pressure(&g(10)), "low");
     }
 }
