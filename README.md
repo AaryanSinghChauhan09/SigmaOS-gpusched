@@ -14,3 +14,7 @@ cargo test
 ```
 
 Part of the SigmaOS multi-repository component ecosystem.
+
+## See Also
+
+- [SigmaOS-drm-impl](https://github.com/AaryanSinghChauhan09/SigmaOS-drm-impl) — SigmaOS component
