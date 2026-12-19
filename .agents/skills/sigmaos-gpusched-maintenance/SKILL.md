@@ -1,6 +1,6 @@
 ---
 name: sigmaos-gpusched-maintenance
-description: Maintain SigmaOS-gpusched (system): GPU scheduling and resource management with task prioritization and preemption
+description: "Maintain SigmaOS-gpusched (system): GPU scheduling and resource management with task prioritization and preemption"
 ---
 
 # SigmaOS-gpusched Maintenance & Parity Skill
