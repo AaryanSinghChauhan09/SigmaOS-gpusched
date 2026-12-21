@@ -7,7 +7,7 @@ description = "GPU scheduling and resource management with task prioritization a
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-gpusched"]
 depends_on = ["SigmaOS-drm-impl"]
 
 [maturity]
