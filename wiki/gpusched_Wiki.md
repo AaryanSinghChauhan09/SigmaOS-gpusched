@@ -4,7 +4,7 @@ GPU scheduling and resource management with task prioritization and preemption
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-gpusched`
 - **Depends on:** SigmaOS-drm-impl
 - **Maturity:** Implemented
 - **Language:** rust
