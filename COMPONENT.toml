@@ -4,6 +4,7 @@ tier = 2
 stability = "beta"
 language = "rust"
 description = "GPU scheduling and resource management with task prioritization and preemption"
+license = "GPL-3.0-or-later"
 upstream = []
 
 [contract]
