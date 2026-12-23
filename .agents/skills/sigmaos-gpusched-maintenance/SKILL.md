@@ -20,7 +20,7 @@ Use this skill whenever modifying `SigmaOS-gpusched` code, tests, manifests, or 
 | **Language** | rust |
 | **License** | GPL-3.0-or-later |
 | **Tier** | Tier 2 |
-| **Provides** | "component" |
+| **Provides** | "sigmaos-gpusched" |
 | **Depends on** | "SigmaOS-drm-impl" |
 
 ## 2. Current Status
